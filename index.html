@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pixy-osc-control</title>
+<style>
+*{box-sizing:border-box}
+body{background:#101316;color:#eef2f4;font:14px system-ui;margin:auto;max-width:1200px;padding:24px;--mint:#73e7be}
+header,.line{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+h1{font-size:24px;letter-spacing:2px} b,code,#endpoint{color:var(--mint)}
+main{display:grid;grid-template-columns:1.25fr 1fr;gap:20px}
+section,details{background:#1a1e23;border:1px solid #30353b;border-radius:15px;padding:20px;margin-bottom:16px}
+h2,summary{font-size:16px;font-weight:600;margin:0;cursor:pointer}
+.row{display:grid;grid-template-columns:1fr 1fr 74px;align-items:center;gap:10px;margin-top:20px}
+small,code{display:block;font:12px monospace;margin-top:5px;color:#99acb9}
+button,select,input{font:inherit;color:inherit;cursor:pointer;min-width:0;accent-color:var(--mint)}
+button,select,input[type=number]{background:#282f37;border:1px solid #404a52;border-radius:7px;padding:8px}
+button:hover,select:hover{border-color:var(--mint)}
+.active{background:var(--mint);color:#102921}
+.mode{grid-column:1/-1;background:#372f21;color:#ffda91;border-radius:8px;padding:10px 12px;line-height:1.6}
+.mode.privacy{background:#35283c;color:#edc3ff}
+button:disabled{opacity:.45;cursor:not-allowed}
+select{grid-column:span 2}
+video{width:100%;margin-top:16px;border-radius:8px;background:black}
+aside{position:sticky;top:12px;align-self:start}
+#log{font:12px/1.55 monospace;overflow:auto;height:46vh;overflow-wrap:anywhere;margin-top:14px}
+#log div{padding:6px 0;border-top:1px solid #30353b}
+p{color:#b5c2cc;font-size:13px}
+@media(max-width:820px){main{display:block}body{padding:12px}section,details{padding:14px}.row{grid-template-columns:40% 1fr 62px}}
+</style>
+<header><h1>pixy<b>-osc-</b>control</h1><code id="endpoint" data-ja="接続中…">Connecting…</code></header>
+<main><div>
+<section><div class="line"><h2 data-ja="カメラ位置">Camera position</h2><button id="home" data-ja="中央・等倍">Center at 1×</button></div><div id="ptz"></div></section>
+<section><h2 data-ja="AI 追尾とピント">AI tracking and focus</h2><p data-ja="手動操作時は追尾やオートフォーカスをオフにしてください。">Turn off tracking for manual movement and autofocus for manual focus.</p><div id="ai"></div></section>
+<details><summary data-ja="モーター・反転・音声">Motors, orientation and audio</summary><div id="device"></div></details>
+<details><summary data-ja="画質・露出">Image and exposure</summary><div id="picture"></div></details>
+</div><aside>
+<section><div class="line"><h2 data-ja="映像プレビュー">Camera preview</h2><button id="preview" data-ja="開始">Start</button></div>
+<p id="note" data-ja="ブラウザのカメラを使用します。許可時に PIXY を選んでください。">Select PIXY when the browser asks for camera access.</p>
+<video id="video" autoplay muted playsinline hidden></video></section>
+<section><div class="line"><h2 data-ja="OSC モニター">OSC monitor</h2><button id="pause" data-ja="表示を停止">Pause log</button></div>
+<small data-ja="TX 送信　RX 受信　READ 読戻し　CHECK 要確認">TX Sent · RX Received · READ Readback · CHECK Verify</small><div id="log"></div></section>
+</aside></main>
+<script>
+const $=id=>document.getElementById(id)
+const japanese=/^ja(-|$)/i.test(navigator.languages?.[0] || navigator.language)
+const localize=(en,ja)=>japanese?ja:en
+if(japanese){
+  document.documentElement.lang='ja'
+  for(const el of document.querySelectorAll('[data-ja]'))el.textContent=el.dataset.ja
+}
+const englishLabels={
+  pan: 'Pan °',
+  tilt: 'Tilt °',
+  zoom: 'Zoom %',
+  tracking: 'AI tracking',
+  autofocus: 'Autofocus',
+  focus: 'Manual focus',
+  target: 'Tracking target',
+  gesture: 'Gesture control',
+  privacy: 'Privacy',
+  pan_speed: 'Pan speed °/s',
+  tilt_speed: 'Tilt speed °/s',
+  hflip: 'Horizontal flip',
+  vflip: 'Vertical flip',
+  autorotate: 'Auto-rotate',
+  audio: 'Microphone',
+  brightness: 'Brightness',
+  contrast: 'Contrast',
+  saturation: 'Saturation',
+  hue: 'Hue',
+  gamma: 'Gamma',
+  sharpness: 'Sharpness',
+  awb: 'Auto white balance',
+  temperature: 'Temperature K',
+  autoexposure: 'Auto exposure',
+  exposure: 'Exposure × 100 µs',
+  gain: 'Gain',
+  frequency: 'Anti-flicker',
+  backlight: 'Backlight compensation',
+}
+const options=localize({
+  audio:['Noise reduction','Live','Original'],
+  target:['Auto','Face','Upper body'],
+  frequency:['Off','50 Hz','60 Hz']
+},{audio:['ノイズ低減','ライブ','原音'],target:['自動','顔','上半身'],frequency:['オフ','50 Hz','60 Hz']})
+const rows={}
+async function send(key,value){
+  try{
+    const r=await fetch('/send',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({address:'/pixy/'+key,value})})
+    if(!r.ok)throw Error(r.status)
+  }catch(e){alert(localize('Send failed: ', '送信失敗 ')+e)}
+}
+$('home').onclick=async()=>{await send('pan',0);await send('tilt',0);await send('zoom',100)}
+function build(key,[min,max,jaLabel]){
+  const title=localize(englishLabels[key] || key,jaLabel)
+  const group=['pan','tilt','zoom'].includes(key)?'ptz':
+    ['tracking','autofocus','focus','target','gesture','privacy'].includes(key)?'ai':
+    ['pan_speed','tilt_speed','audio','hflip','vflip','autorotate'].includes(key)?'device':'picture'
+  const row=document.createElement('div')
+  row.className='row'
+  row.innerHTML='<div>'+title+'<code>/pixy/'+key+'</code></div>'
+  $(group).append(row)
+  if(min===0&&max===1){
+    const buttons=['OFF','ON'].map((text,n)=>{
+      const b=document.createElement('button')
+      b.textContent=text;b.onclick=()=>send(key,n);row.append(b);return b
+    })
+    const status=document.createElement('div')
+    if(key==='tracking'){
+      status.setAttribute('role','status')
+      row.append(status)
+    }
+    rows[key]=(v,mode)=>{
+      const privacy=key==='tracking'&&mode===2
+      const standby=key==='tracking'&&mode===3
+      if(key==='tracking'){
+        const message=privacy?localize('Privacy mode is on. Turn off Privacy below to use AI tracking.', 'プライバシーモード中です。下の「プライバシー」をOFFにすると、AI追尾を操作できます。'):
+          standby?localize('Standby · Start the preview to check AI tracking status.', 'STANDBY（映像入力待ち）｜プレビューを開始すると、AI追尾の状態を確認できます。'):''
+        status.hidden=!message
+        status.className=privacy?'mode privacy':'mode'
+        if(status.textContent!==message)status.textContent=message
+      }
+      buttons.forEach((b,n)=>{
+        const active=!privacy&&!standby&&v===n
+        b.disabled=privacy
+        b.classList.toggle('active',active)
+        b.setAttribute('aria-pressed',String(active))
+      })
+    }
+  }else if(options[key]){
+    const s=document.createElement('select')
+    options[key].forEach((t,i)=>s.add(new Option(t,i+min)))
+    s.onchange=()=>send(key,+s.value);row.append(s)
+    rows[key]=v=>{if(document.activeElement!==s)s.value=v??''}
+  }else{
+    const [slider,num]=['range','number'].map(type=>{
+      const i=document.createElement('input')
+      Object.assign(i,{type,min,max,step:1})
+      i.setAttribute('aria-label',title)
+      i.onchange=()=>{if(i.value&&i.reportValidity())send(key,+i.value)}
+      row.append(i);return i
+    })
+    slider.oninput=()=>num.value=slider.value
+    rows[key]=v=>{if(!row.contains(document.activeElement)){slider.value=v??min;num.value=v??''}}
+  }
+}
+let paused=false
+$('pause').onclick=()=>{$('pause').textContent=(paused=!paused)?localize('Resume log', '表示を再開'):localize('Pause log', '表示を停止')}
+async function refresh(){
+  try{
+    const {controls,values,events,endpoint}=await (await fetch('/state')).json()
+    $('endpoint').textContent=endpoint.replace('SIMULATION',localize('SIMULATION','シミュレーション'))+(values.mode===3?localize(' · Standby', ' · 待機中'):values.mode===2?localize(' · Privacy mode', ' · プライバシーモード中'):'')
+    for(const [k,def] of Object.entries(controls)){
+      if(!rows[k])build(k,def)
+      rows[k](values[k],values.mode)
+    }
+    if(!paused&&$('log').firstChild?.textContent!==events[0]){
+      $('log').replaceChildren(...events.map(line=>{
+        const d=document.createElement('div');d.textContent=line
+        d.style.color=/ ERROR | CHECK /.test(line)?'#ffac8c':line.includes(' RX ')?'#73e7be':''
+        return d
+      }))
+    }
+  }catch(e){$('endpoint').textContent=localize('Connection failed', '接続できません')}
+  setTimeout(refresh,450)
+}
+refresh()
+const video=$('video')
+$('preview').onclick=async()=>{
+  if(video.srcObject){
+    video.srcObject.getTracks().forEach(t=>t.stop())
+    video.srcObject=null;video.hidden=true;$('preview').textContent=localize('Start', '開始');$('note').textContent=localize('Stopped', '停止中')
+    return
+  }
+  try{
+    video.srcObject=await navigator.mediaDevices.getUserMedia({video:true,audio:false})
+    $('note').textContent=video.srcObject.getVideoTracks()[0].label
+    video.hidden=false;$('preview').textContent=localize('Stop', '停止')
+  }catch(e){$('note').textContent=String(e)}
+}
+</script></html>
